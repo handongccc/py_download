@@ -32,8 +32,13 @@ cd /Users/xxx/word_demo/python
 ├── bili_audio/
 │   ├── 001 歌名.m4a
 │   └── state.json    # 下载映射
+├── assets/
+│   └── assets.png    # 示例截图
 └── README.md
 ```
+
+### 运行截图
+![运行示例](assets/assets.png)
 
 ### 常见问题
 - **未找到音频流**：原视频可能无音频轨或被限制，可稍后再试或更换来源。
