@@ -3,6 +3,7 @@ import json
 import re
 import time
 from pathlib import Path
+from typing import Optional
 
 import requests
 
@@ -22,6 +23,7 @@ SAVE_DIR.mkdir(exist_ok=True)
 STATE_PATH = SAVE_DIR / "state.json"
 
 BRACKET_PATTERN = re.compile(r"《([^》]+)》")
+INDEX_PREFIX = re.compile(r"^(\d{3})\s")
 
 def sanitize(name: str) -> str:
     return re.sub(r'[\\/:"*?<>|]+', "_", name).strip()
@@ -44,6 +46,12 @@ def save_state(state: dict[str, str]) -> None:
 
 def format_filename(idx: int, song: str) -> str:
     return f"{idx:03d} {song}.m4a"
+
+def extract_index(filename: str) -> Optional[int]:
+    match = INDEX_PREFIX.match(filename)
+    if match:
+        return int(match.group(1))
+    return None
 
 def fetch_fav_items() -> list[dict]:
     items = []
@@ -126,19 +134,31 @@ def main() -> None:
         print("收藏夹为空或接口无返回")
         return
     state = load_state()
+    existing_indices = {}
+    for bvid, name in state.items():
+        idx = extract_index(name)
+        if idx is not None:
+            existing_indices[bvid] = idx
+    next_idx = max(existing_indices.values(), default=4)
     success = 0
     failed: list[str] = []
     skipped = 0
-    for idx, item in enumerate(items, start=1):
+    for item in items:
         bvid = item.get("bvid")
         if not bvid:
-            print(f"跳过第 {idx} 项：缺少 bvid")
+            print("跳过：条目缺少 bvid")
             continue
         title = item.get("title") or f"未命名-{bvid}"
         owner = (item.get("upper", {}) or {}).get("name") or ""
         song, artist = split_title(title, owner)
-        target_name = format_filename(idx + 4, song)
         previous_name = state.get(bvid)
+        if previous_name:
+            prefix = previous_name[:4]
+            desired_name = f"{prefix}{song}.m4a"
+            target_name = desired_name if previous_name != desired_name else previous_name
+        else:
+            next_idx += 1
+            target_name = format_filename(next_idx, song)
         target = SAVE_DIR / target_name
         if previous_name and previous_name != target_name:
             old_path = SAVE_DIR / previous_name
