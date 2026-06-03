@@ -7,9 +7,13 @@ from typing import Optional
 
 import requests
 
+# 3452001331 说唱
+# 3584695731 流行
+# 3922782131 梁博
 FAV_ID = "3584695731"
-LIMIT = 20
+LIMIT = 36
 MAX_RETRY = 5
+PAGE_COUNT = 8
 
 SESSION = requests.Session()
 SESSION.headers.update({
@@ -18,7 +22,7 @@ SESSION.headers.update({
     "Cookie": "SESSDATA=YOUR_SESSDATA"
 })
 
-SAVE_DIR = Path("bili_audio")
+SAVE_DIR = Path(FAV_ID)
 SAVE_DIR.mkdir(exist_ok=True)
 STATE_PATH = SAVE_DIR / "state.json"
 
@@ -69,7 +73,7 @@ def fetch_fav_items() -> list[dict]:
         if not medias:
             break
         items.extend(medias)
-        if len(medias) < LIMIT:
+        if pn >= PAGE_COUNT:
             break
         pn += 1
         time.sleep(0.3)
@@ -93,7 +97,7 @@ def extract_audio_url(bvid: str, cid: int) -> str:
     data = _request_playurl({**base_params, "fnval": 16})
     dash_audio = (data.get("dash") or {}).get("audio") or []
     if dash_audio:
-        stream = dash_audio[0]
+        stream = max(dash_audio, key=lambda s: s.get("bandwidth", 0))
         return stream.get("baseUrl") or stream.get("base_url")
     fallback = _request_playurl({**base_params, "fnval": 0})
     durl = fallback.get("durl") or []
@@ -101,24 +105,43 @@ def extract_audio_url(bvid: str, cid: int) -> str:
         return durl[0].get("url")
     raise ValueError("未找到音频流")
 
-def resolve_cid(item: dict) -> int:
-    cid = item.get("cid")
-    if cid:
-        return int(cid)
+def fetch_view_pages(bvid: str) -> list[dict]:
+    resp = SESSION.get("https://api.bilibili.com/x/web-interface/view", params={"bvid": bvid}, timeout=10)
+    return resp.json().get("data", {}).get("pages") or []
+
+def extract_song_name(raw: str) -> str:
+    match = BRACKET_PATTERN.search(raw)
+    return sanitize(match.group(1)) if match else sanitize(raw)
+
+def build_tasks(item: dict) -> list[dict]:
     bvid = item.get("bvid")
     if not bvid:
-        raise ValueError("条目缺少 bvid")
-    resp = SESSION.get("https://api.bilibili.com/x/web-interface/view", params={"bvid": bvid}, timeout=10)
-    pages = resp.json().get("data", {}).get("pages") or []
-    if not pages:
-        raise ValueError("未找到视频分P")
-    return int(pages[0]["cid"])
-
-def split_title(title: str, owner: str) -> tuple[str, str]:
-    match = BRACKET_PATTERN.search(title)
-    song = sanitize(match.group(1)) if match else sanitize(title)
-    artist = sanitize(owner) if owner else "Unknown"
-    return song, artist
+        return []
+    title = item.get("title") or f"未命名-{bvid}"
+    if (item.get("page") or 1) <= 1:
+        cid = (item.get("ugc") or {}).get("first_cid") or item.get("cid")
+        if not cid:
+            pages = fetch_view_pages(bvid)
+            cid = pages[0]["cid"] if pages else None
+        if not cid:
+            return []
+        return [{"key": bvid, "bvid": bvid, "cid": int(cid), "raw_name": title, "is_multi": False}]
+    pages = fetch_view_pages(bvid)
+    tasks = []
+    for idx, p in enumerate(pages, start=1):
+        page_num = p.get("page") or idx
+        cid = p.get("cid")
+        if not cid:
+            continue
+        part = p.get("part") or f"{title}-P{page_num}"
+        tasks.append({
+            "key": f"{bvid}#p{page_num}",
+            "bvid": bvid,
+            "cid": int(cid),
+            "raw_name": part,
+            "is_multi": True
+        })
+    return tasks
 
 def download(url: str, path: Path) -> None:
     with SESSION.get(url, stream=True, timeout=20) as r:
@@ -130,6 +153,8 @@ def download(url: str, path: Path) -> None:
 
 def main() -> None:
     items = fetch_fav_items()
+    with open("resp_list.json", "w") as f:
+        json.dump(items, f, ensure_ascii=False, indent=2)
     if not items:
         print("收藏夹为空或接口无返回")
         return
@@ -139,57 +164,61 @@ def main() -> None:
         idx = extract_index(name)
         if idx is not None:
             existing_indices[bvid] = idx
-    next_idx = max(existing_indices.values(), default=4)
+    next_idx = max(existing_indices.values(), default=0)
     success = 0
     failed: list[str] = []
     skipped = 0
     for item in items:
-        bvid = item.get("bvid")
-        if not bvid:
-            print("跳过：条目缺少 bvid")
+        tasks = build_tasks(item)
+        if not tasks:
+            print(f"跳过：{item.get('title') or item.get('bvid') or '未知条目'}")
             continue
-        title = item.get("title") or f"未命名-{bvid}"
-        owner = (item.get("upper", {}) or {}).get("name") or ""
-        song, artist = split_title(title, owner)
-        previous_name = state.get(bvid)
-        if previous_name:
-            prefix = previous_name[:4]
-            desired_name = f"{prefix}{song}.m4a"
-            target_name = desired_name if previous_name != desired_name else previous_name
-        else:
-            next_idx += 1
-            target_name = format_filename(next_idx, song)
-        target = SAVE_DIR / target_name
-        if previous_name and previous_name != target_name:
-            old_path = SAVE_DIR / previous_name
-            if old_path.exists():
-                if target.exists():
-                    target.unlink()
-                old_path.rename(target)
-                print(f"重命名：{previous_name} -> {target_name}")
-            state[bvid] = target_name
+        bvid = tasks[0]["bvid"]
+        # 历史 state 用裸 bvid 记录了合集首P，这里迁移到 #p1
+        if tasks[0]["is_multi"] and bvid in state and tasks[0]["key"] not in state:
+            state[tasks[0]["key"]] = state.pop(bvid)
             save_state(state)
-        if target.exists():
-            skipped += 1
-            continue
-        for attempt in range(1, MAX_RETRY + 1):
-            try:
-                cid = resolve_cid(item)
-                audio_url = extract_audio_url(bvid, cid)
-                download(audio_url, target)
-                print(f"完成：{target_name}")
-                state[bvid] = target_name
+        for task in tasks:
+            key = task["key"]
+            song = extract_song_name(task["raw_name"])
+            previous_name = state.get(key)
+            if previous_name:
+                prefix = previous_name[:4]
+                desired_name = f"{prefix}{song}.m4a"
+                target_name = desired_name if previous_name != desired_name else previous_name
+            else:
+                next_idx += 1
+                target_name = format_filename(next_idx, song)
+            target = SAVE_DIR / target_name
+            if previous_name and previous_name != target_name:
+                old_path = SAVE_DIR / previous_name
+                if old_path.exists():
+                    if target.exists():
+                        target.unlink()
+                    old_path.rename(target)
+                    print(f"重命名：{previous_name} -> {target_name}")
+                state[key] = target_name
                 save_state(state)
-                success += 1
-                break
-            except Exception as err:
-                if attempt == MAX_RETRY:
-                    print(f"失败：{target_name} -> {err}")
-                    failed.append(target_name)
-                else:
-                    print(f"重试({attempt}/{MAX_RETRY})：{target_name} -> {err}")
-                    time.sleep(0.8)
-        time.sleep(0.5)
+            if target.exists():
+                skipped += 1
+                continue
+            for attempt in range(1, MAX_RETRY + 1):
+                try:
+                    audio_url = extract_audio_url(task["bvid"], task["cid"])
+                    download(audio_url, target)
+                    print(f"完成：{target_name}")
+                    state[key] = target_name
+                    save_state(state)
+                    success += 1
+                    break
+                except Exception as err:
+                    if attempt == MAX_RETRY:
+                        print(f"失败：{target_name} -> {err}")
+                        failed.append(target_name)
+                    else:
+                        print(f"重试({attempt}/{MAX_RETRY})：{target_name} -> {err}")
+                        time.sleep(0.8)
+            time.sleep(0.5)
     print(f"新增完成：{success} 首，已存在：{skipped} 首，失败：{len(failed)} 首")
     if failed:
         print("失败列表：")
