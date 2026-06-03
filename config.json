@@ -1,0 +1,14 @@
+{
+  "output_dir": "downloads",
+  "audio_only": false,
+  "max_height": 1080,
+  "cookies_from_browser": "chrome",
+  "cookies_file": "",
+  "videos": [],
+  "playlists": [
+    {
+      "url": "https://www.youtube.com/playlist?list=PL48Cq0rXWkEAXxMHqkpAoTAUlYYTfSYTH",
+      "folder": "1"
+    }
+  ]
+}
