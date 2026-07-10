@@ -1,0 +1,8 @@
+# 每行一个 Bilibili URL，空行和 # 注释会被忽略
+# UP 主投稿页
+https://space.bilibili.com/101513971/upload/video
+
+# 单个视频
+# https://www.bilibili.com/video/BVxxxx
+
+# 收藏夹、合集或系列地址也可以继续按行添加
